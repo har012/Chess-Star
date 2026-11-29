@@ -92,6 +92,21 @@ export default function Admin({
               : "Loading"}
           </p>
           <p>Queued emails · {state?.queued ?? "…"}</p>
+          {!!state?.failedReplays && (
+            <div className="inlinebox">
+              <p>
+                {state.failedReplays} replay deliveries failed. The moves are
+                being retained.
+              </p>
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={() => change("retry-replays", {})}
+              >
+                Retry failed replay deliveries
+              </button>
+            </div>
+          )}
           <button
             className="secondary"
             disabled={busy}

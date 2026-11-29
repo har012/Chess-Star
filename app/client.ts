@@ -37,6 +37,7 @@ export type BoardData = Game & {
   now: number;
 };
 export type AdminData = {
+  failedReplays: number;
   guests: string[];
   reports: {
     id: string;

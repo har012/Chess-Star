@@ -10,6 +10,8 @@ IIT Roorkee’s 2026–27 Winter Chess Championship runs from 1 December through
 
 ## Tournament operation
 
+Both players receive individual replay emails with PGN attachments, including any playoff tiebreak. The server checks the provider’s delivery status for each copy. After both receiving mail servers accept their copies, Chess Star removes the moves and delivery records from the active database. A failed delivery retains the moves and appears in the organizer desk for retry. Results and standings remain available. Players can open their emailed attachment in the match room. Provider-managed recovery copies follow the database backup retention policy.
+
 The hosted scheduler can request `/api/chess/state` without a signed-in user. This endpoint processes server-determined work once per minute at most and returns a processing timestamp and pending email count. It accepts no player, result or recipient inputs. Reminder send times are booked with Resend, so the one-hour reminder can arrive while every student is offline. Confirming a new appointment cancels the earlier scheduled reminders and books replacements.
 
 Registration opens on 1 December at 9 am IST. The first Swiss draw is at 7 pm that day. A new entry joins the next unpublished qualifying round with zero points for missed rounds. Entries from the fifth draw onward enter the consolation pool. New entries close on 10 January at 8 pm IST.
@@ -27,10 +29,11 @@ npm ci --include=optional
 npm run build
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_championship.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0001_scheduled_reminders.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0002_replay_delivery.sql
 npm start
 ```
 
-Apply both migrations in order to a new local database. The development server uses that separate local database. Put local provider settings in the ignored `.dev.vars` file if you want real email delivery on your machine.
+Apply the migrations in order to a new local database. The development server uses that separate local database. Put local provider settings in the ignored `.dev.vars` file if you want real email delivery on your machine.
 
 ```sh
 npm test

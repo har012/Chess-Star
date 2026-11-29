@@ -1,3 +1,4 @@
+import { processReplays } from "./replays";
 import {
   CLOSES,
   DOMAINS,
@@ -199,6 +200,14 @@ async function organizer(
       guests: guests.map((g) => g.email),
       reports,
       queued: backlog?.n ?? 0,
+      failedReplays:
+        (
+          await db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM replay_delivery WHERE state='failed'",
+            )
+            .first<{ n: number }>()
+        )?.n ?? 0,
       mailReady: !!env.MAIL_FROM && !!env.RESEND_API_KEY,
     });
   }
@@ -249,6 +258,13 @@ async function organizer(
     adjudicate(game, input.result, input.note, now);
     if (!(await saveGame(env, game, now)))
       reject(409, "The board changed. Reload it and review the result.");
+  } else if (path === "admin/retry-replays") {
+    await db
+      .prepare(
+        "UPDATE replay_delivery SET state='pending',provider=NULL,next=0,attempt=attempt+1 WHERE state='failed'",
+      )
+      .run();
+    await processReplays(env, now);
   } else if (path === "admin/run") {
     await maintain(env, now);
     await deliver(env, now);
@@ -379,6 +395,7 @@ export async function handleApi(
         reject(409, "Another action reached the board first. Please retry.");
       if (verb === "confirm" || verb === "propose" || game.result)
         await deliver(env, now);
+      if (game.result) await processReplays(env, now);
       return json(await board(env, game, now));
     }
     reject(404, "Tournament page not found.");

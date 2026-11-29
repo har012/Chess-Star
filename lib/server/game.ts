@@ -3,6 +3,7 @@ import { MINUTE, type Result, type Summary } from "../tournament";
 import { reject } from "./access";
 
 export type GameState = {
+  replayPurgedAt?: number;
   start: number;
   end: number;
   scheduled: number;

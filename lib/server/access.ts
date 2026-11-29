@@ -112,6 +112,7 @@ export async function sendMail(
   body: string,
   key: string,
   scheduledAt?: number,
+  attachment?: { filename: string; content: string },
 ) {
   checkMailer(env);
   const request: RequestInit = {
@@ -127,6 +128,7 @@ export async function sendMail(
       subject,
       text: body,
       reply_to: ORGANIZER,
+      ...(attachment ? { attachments: [attachment] } : {}),
       ...(scheduledAt
         ? { scheduled_at: new Date(scheduledAt).toISOString() }
         : {}),

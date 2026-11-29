@@ -1,4 +1,6 @@
 import test from "node:test";
+import { Chess } from "chess.js";
+import { processReplays, replayFile } from "../lib/server/replays";
 import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
@@ -74,12 +76,18 @@ test("verified entry, guests, round scheduling, a complete on-site game, and sta
     subject: string;
     text: string;
     scheduled_at?: string;
+    attachments?: { content: string; filename: string }[];
   }[] = [];
   const cancellations: string[] = [];
+  const receipts = new Map<string, string>();
   t.mock.method(
     globalThis,
     "fetch",
     async (_url: unknown, opts: RequestInit) => {
+      if (!opts.body && !String(_url).endsWith("/cancel"))
+        return Response.json({
+          last_event: receipts.get(String(_url).split("/").pop()!) ?? "sent",
+        });
       if (String(_url).endsWith("/cancel")) {
         cancellations.push(String(_url));
         return new Response("{}");
@@ -219,6 +227,35 @@ test("verified entry, guests, round scheduling, a complete on-site game, and sta
   assert.deepEqual(
     (await request("games/" + first.id, black)).data.data.moves,
     ["f3", "e5", "g4", "Qh4#"],
+  );
+  assert.equal((await request("state", white)).data.standings[0].points, 1);
+  const messages = outbox.filter((m) => m.attachments?.length);
+  assert.equal(messages.length, 2);
+  assert.equal(new Set(messages.flatMap((m) => m.to)).size, 2);
+  const parsed = new Chess();
+  parsed.loadPgn(
+    Buffer.from(messages[0].attachments![0].content, "base64").toString("utf8"),
+  );
+  assert.deepEqual(parsed.history(), ["f3", "e5", "g4", "Qh4#"]);
+  const receiptId = (m: (typeof messages)[number]) =>
+    "test-" + (outbox.indexOf(m) + 1);
+  receipts.set(receiptId(messages[0]), "delivered");
+  receipts.set(receiptId(messages[1]), "bounced");
+  now += 3 * MINUTE;
+  await processReplays(env, now);
+  assert.equal((await get()).data.moves.length, 4);
+  assert.equal((await request("admin", admin)).data.failedReplays, 1);
+  await request("admin/retry-replays", admin, {});
+  const retried = outbox.filter((m) => m.attachments?.length);
+  assert.equal(retried.length, 3);
+  receipts.set(receiptId(retried[2]), "delivered");
+  now += 3 * MINUTE;
+  await processReplays(env, now);
+  assert.equal((await get()).data.moves.length, 0);
+  assert.ok((await get()).data.replayPurgedAt);
+  assert.equal(
+    sqlite.prepare("SELECT count(*) n FROM replay_delivery").get()?.n,
+    0,
   );
   assert.equal((await request("state", white)).data.standings[0].points, 1);
   assert.equal((await request("state")).data.standings.length, 0);
@@ -368,4 +405,39 @@ test("playoff seeding advances winners and late pairs receive consolation invita
   }
   const final = sqlite.prepare("SELECT winner FROM games WHERE round=8").get();
   assert.ok(final?.winner);
+});
+
+test("emailed knockout PGN includes both games with the correct colours", () => {
+  const r = ROUNDS[7],
+    data = initial(r.start, r.end, r.slot);
+  data.rapidMoves = ["e4", "e5"];
+  data.moves = ["d4", "d5"];
+  data.replay = true;
+  const game: Game = {
+    id: "final",
+    round: 8,
+    slot: 0,
+    winner: "a",
+    white: "b",
+    black: "a",
+    result: "black",
+    data,
+    version: 10,
+  };
+  const records = replayFile(game, "Bea", "Arun")
+    .trim()
+    .split(/(?=^\[Event\s)/m)
+    .filter(Boolean);
+  assert.equal(records.length, 2);
+  const boards = records.map((file) => {
+    const b = new Chess();
+    b.loadPgn(file);
+    return b;
+  });
+  assert.equal(boards[0].getHeaders().White, "Arun");
+  assert.equal(boards[1].getHeaders().White, "Bea");
+  assert.equal(boards[0].getHeaders().Result, "1/2-1/2");
+  assert.equal(boards[1].getHeaders().Result, "0-1");
+  assert.deepEqual(boards[0].history(), ["e4", "e5"]);
+  assert.deepEqual(boards[1].history(), ["d4", "d5"]);
 });

@@ -269,6 +269,10 @@ export const RULES = [
     "The top eight are seeded into quarterfinals. Empty places give a bye. A drawn knockout game triggers a 5+3 replay with colours reversed. If that replay is drawn, the higher Swiss seed advances. If both players miss a knockout match, neither advances.",
   ],
   [
+    "Your game replay",
+    "Both players receive a PGN attachment after the match. Save your copy to replay it in your match room. Once both mail servers confirm delivery, the tournament removes the stored moves and keeps the official result and standings.",
+  ],
+  [
     "Fair play & disputes",
     "Play your own moves without engines, outside help or a second account. Reconnect to the same board if your connection drops. The clock keeps running. Use Report issue on your match before the next draw so the sports secretary can review the game. No matches are required during 24 December–1 January.",
   ],

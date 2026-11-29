@@ -1,4 +1,5 @@
 "use client";
+import Replay from "./Replay";
 import {
   useCallback,
   useEffect,
@@ -281,11 +282,17 @@ export default function MatchBoard({
       </div>
       <div className="boardlayout">
         <section className="boardpanel">
-          {who(reverse ? "w" : "b")}
-          <div className="boardgrid" aria-label="Chessboard">
-            {grid}
-          </div>
-          {who(reverse ? "b" : "w")}
+          {d.replayPurgedAt ? (
+            <Replay />
+          ) : (
+            <>
+              {who(reverse ? "w" : "b")}
+              <div className="boardgrid" aria-label="Chessboard">
+                {grid}
+              </div>
+              {who(reverse ? "b" : "w")}
+            </>
+          )}
         </section>
         <aside className="panel gameinfo">
           <p className="eyebrow">BOARD STATUS</p>
@@ -393,7 +400,11 @@ export default function MatchBoard({
                 ))}
             </ol>
           ) : (
-            <p>Moves appear here as the game is played.</p>
+            <p>
+              {d.replayPurgedAt
+                ? "The move history was removed after delivery to both players."
+                : "Moves appear here as the game is played."}
+            </p>
           )}
           {d.rapidMoves && (
             <details>

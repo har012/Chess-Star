@@ -10,6 +10,23 @@ export const guests = sqliteTable("guests", {
   email: text("email").primaryKey(),
   added: integer("added").notNull(),
 });
+export const replayDelivery = sqliteTable(
+  "replay_delivery",
+  {
+    id: text("id").primaryKey(),
+    game: text("game").notNull(),
+    player: text("player").notNull(),
+    revision: integer("revision").notNull(),
+    provider: text("provider"),
+    state: text("state").notNull(),
+    next: integer("next").notNull(),
+    attempt: integer("attempt").notNull().default(0),
+  },
+  (t) => [
+    index("replay_due").on(t.state, t.next),
+    index("replay_game").on(t.game, t.revision),
+  ],
+);
 export const accounts = sqliteTable("accounts", {
   id: text("id").primaryKey(),
   email: text("email").notNull().unique(),
