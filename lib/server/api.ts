@@ -49,8 +49,26 @@ async function state(env: Runtime, user: Account | null, now: number) {
   ).map((r) => r.id);
   const publicState = {
     now,
-    lastScheduledRun: (await db.prepare("SELECT count FROM rate_limits WHERE key='cron-heartbeat'").first<{count:number}>())?.count ?? null,
-    lastProcessedAt: (await db.prepare("SELECT count FROM rate_limits WHERE key='director'").first<{count:number}>())?.count || null,
+    lastScheduledRun:
+      (
+        await db
+          .prepare("SELECT count FROM rate_limits WHERE key='cron-heartbeat'")
+          .first<{ count: number }>()
+      )?.count ?? null,
+    lastProcessedAt:
+      (
+        await db
+          .prepare("SELECT count FROM rate_limits WHERE key='director'")
+          .first<{ count: number }>()
+      )?.count || null,
+    pendingDelivery:
+      (
+        await db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM notices WHERE provider_id IS NULL OR obsolete=1",
+          )
+          .first<{ n: number }>()
+      )?.n ?? 0,
     published,
     mailReady: !!env.RESEND_API_KEY && !!env.MAIL_FROM,
   };
@@ -315,6 +333,7 @@ export async function handleApi(
         now < ROUNDS[4].start ? "championship" : "consolation",
       ).run();
       await matchConsolation(env, now);
+      if (now >= ROUNDS[4].start) await deliver(env, now);
       return json(await state(env, user, now));
     }
     const match = /^games\/([a-zA-Z0-9-]+)(?:\/([a-z]+))?$/.exec(path);
@@ -356,10 +375,10 @@ export async function handleApi(
           "The board has changed. Refresh and try your action again.",
         );
       action(game, user.id, { ...input, action: verb }, now);
-      if (
-        !(await saveGame(env, game, now, verb === "propose" ? "propose" : verb))
-      )
+      if (!(await saveGame(env, game, now, verb)))
         reject(409, "Another action reached the board first. Please retry.");
+      if (verb === "confirm" || verb === "propose" || game.result)
+        await deliver(env, now);
       return json(await board(env, game, now));
     }
     reject(404, "Tournament page not found.");

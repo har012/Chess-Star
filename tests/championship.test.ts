@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { handleApi } from "../lib/server/api";
 import { advance, deliver } from "../lib/server/director";
 import { initial, action, tickGame, type Game } from "../lib/server/game";
@@ -19,12 +19,12 @@ import type { Runtime } from "../lib/server/access";
 
 function database() {
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(
-    readFileSync(
-      new URL("../drizzle/0000_championship.sql", import.meta.url),
-      "utf8",
-    ),
-  );
+  const migrations = new URL("../drizzle/", import.meta.url);
+  for (const path of readdirSync(migrations)
+    .filter((s) => s.endsWith(".sql"))
+    .sort()) {
+    sqlite.exec(readFileSync(new URL(path, migrations), "utf8"));
+  }
   class Statement {
     constructor(
       public query: string,
@@ -69,13 +69,23 @@ test("verified entry, guests, round scheduling, a complete on-site game, and sta
     RESEND_API_KEY: "test-only",
     SITE_ORIGIN: "https://tournament.test",
   };
-  const outbox: { to: string[]; subject: string; text: string }[] = [];
+  const outbox: {
+    to: string[];
+    subject: string;
+    text: string;
+    scheduled_at?: string;
+  }[] = [];
+  const cancellations: string[] = [];
   t.mock.method(
     globalThis,
     "fetch",
     async (_url: unknown, opts: RequestInit) => {
+      if (String(_url).endsWith("/cancel")) {
+        cancellations.push(String(_url));
+        return new Response("{}");
+      }
       outbox.push(JSON.parse(String(opts.body)));
-      return new Response('{"id":"test"}');
+      return Response.json({ id: "test-" + outbox.length });
     },
   );
   let now = ist("2026-12-01", "09:10");
@@ -172,11 +182,14 @@ test("verified entry, guests, round scheduling, a complete on-site game, and sta
   assert.equal((await act(white, "propose", { time: newTime })).code, 200);
   assert.equal((await act(white, "confirm")).code, 409);
   assert.equal((await act(black, "confirm")).code, 200);
+  assert.equal(cancellations.length, 2);
+  const reminderTime = new Date(newTime - 60 * MINUTE).toISOString();
+  assert.equal(outbox.filter((m) => m.scheduled_at === reminderTime).length, 2);
   now = newTime - 60 * MINUTE;
   await deliver(env, now);
-  assert.equal(outbox.filter((m) => m.subject.includes("one hour")).length, 2);
+  assert.equal(outbox.filter((m) => m.scheduled_at === reminderTime).length, 2);
   await deliver(env, now);
-  assert.equal(outbox.filter((m) => m.subject.includes("one hour")).length, 2);
+  assert.equal(outbox.filter((m) => m.scheduled_at === reminderTime).length, 2);
   now = newTime;
   await act(white, "ready");
   await act(black, "ready");
@@ -307,26 +320,52 @@ test("knockout replay, clock expiry and no-show rulings work at their deadlines"
   assert.ok(tickGame(other, r.slot + 10 * MINUTE));
   assert.equal(other.result, "black");
 });
-test("playoff seeding advances winners and late pairs receive consolation invitations", async t => {
-  const {db,sqlite}=database(); t.after(()=>sqlite.close());
-  const env:Runtime={DB:db};
-  for(let i=0;i<10;i++){
-    const id="p"+i;
-    sqlite.prepare("INSERT INTO entries VALUES(?,?,?,?)").run(id,id,ROUNDS[0].start-10000+i,"championship");
+test("playoff seeding advances winners and late pairs receive consolation invitations", async (t) => {
+  const { db, sqlite } = database();
+  t.after(() => sqlite.close());
+  const env: Runtime = { DB: db };
+  for (let i = 0; i < 10; i++) {
+    const id = "p" + i;
+    sqlite
+      .prepare("INSERT INTO entries VALUES(?,?,?,?)")
+      .run(id, id, ROUNDS[0].start - 10000 + i, "championship");
   }
-  for(const r of ROUNDS){
-    await advance(env,r.start);
-    const games=sqlite.prepare("SELECT * FROM games WHERE round=? ORDER BY slot").all(r.id);
-    assert.equal(games.length,r.id<=5?5:r.id===6?4:r.id===7?2:1);
-    for(const g of games){assert.ok(g.white && g.black);sqlite.prepare("UPDATE games SET result='white',winner=white WHERE id=?").run(g.id);}
-    if(r.id===5){
-      for(const id of ["late1","late2"]) sqlite.prepare("INSERT INTO entries VALUES(?,?,?,?)").run(id,id,r.start+1,"consolation");
-      await advance(env,r.start+2);
-      await advance(env,r.start+3);
-      assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM games WHERE round=0").get()?.n,1);
-      assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM notices WHERE game IN (SELECT id FROM games WHERE round=0)").get()?.n,4);
+  for (const r of ROUNDS) {
+    await advance(env, r.start);
+    const games = sqlite
+      .prepare("SELECT * FROM games WHERE round=? ORDER BY slot")
+      .all(r.id);
+    assert.equal(
+      games.length,
+      r.id <= 5 ? 5 : r.id === 6 ? 4 : r.id === 7 ? 2 : 1,
+    );
+    for (const g of games) {
+      assert.ok(g.white && g.black);
+      sqlite
+        .prepare("UPDATE games SET result='white',winner=white WHERE id=?")
+        .run(g.id);
+    }
+    if (r.id === 5) {
+      for (const id of ["late1", "late2"])
+        sqlite
+          .prepare("INSERT INTO entries VALUES(?,?,?,?)")
+          .run(id, id, r.start + 1, "consolation");
+      await advance(env, r.start + 2);
+      await advance(env, r.start + 3);
+      assert.equal(
+        sqlite.prepare("SELECT COUNT(*) n FROM games WHERE round=0").get()?.n,
+        1,
+      );
+      assert.equal(
+        sqlite
+          .prepare(
+            "SELECT COUNT(*) n FROM notices WHERE game IN (SELECT id FROM games WHERE round=0)",
+          )
+          .get()?.n,
+        4,
+      );
     }
   }
-  const final=sqlite.prepare("SELECT winner FROM games WHERE round=8").get();
+  const final = sqlite.prepare("SELECT winner FROM games WHERE round=8").get();
   assert.ok(final?.winner);
 });

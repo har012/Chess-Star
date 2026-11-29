@@ -71,6 +71,9 @@ export const notices = sqliteTable(
     game: text("game"),
     appointment: integer("appointment"),
     due: integer("due").notNull(),
+    providerId: text("provider_id"),
+    lease: integer("lease").notNull().default(0),
+    obsolete: integer("obsolete").notNull().default(0),
   },
   (t) => [index("notices_due").on(t.due)],
 );

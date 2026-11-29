@@ -10,6 +10,8 @@ IIT Roorkee’s 2026–27 Winter Chess Championship runs from 1 December through
 
 ## Tournament operation
 
+The hosted scheduler can request `/api/chess/state` without a signed-in user. This endpoint processes server-determined work once per minute at most and returns a processing timestamp and pending email count. It accepts no player, result or recipient inputs. Reminder send times are booked with Resend, so the one-hour reminder can arrive while every student is offline. Confirming a new appointment cancels the earlier scheduled reminders and books replacements.
+
 Registration opens on 1 December at 9 am IST. The first Swiss draw is at 7 pm that day. A new entry joins the next unpublished qualifying round with zero points for missed rounds. Entries from the fifth draw onward enter the consolation pool. New entries close on 10 January at 8 pm IST.
 
 The server publishes each round once, saves pairings in D1, queues emails for both players, and queues reminders one hour before play. A Worker cron is configured every minute. The public state response at `/api/chess/state` includes `lastScheduledRun` when the native cron has executed. A separate scheduler can POST to `/api/chess/jobs` with a bearer token matching the optional `JOB_TOKEN` secret. The organizer can also process due work from the desk. When deploying to a host that does not register Worker crons, configure an unattended scheduler for pairings and reminders.
@@ -24,10 +26,11 @@ Use Node 22.13 or later. The integration tests use Node’s SQLite module. From 
 npm ci --include=optional
 npm run build
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_championship.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0001_scheduled_reminders.sql
 npm start
 ```
 
-Apply the migration once to a new local database. The development server uses that separate local database. Put local provider settings in the ignored `.dev.vars` file if you want real email delivery on your machine.
+Apply both migrations in order to a new local database. The development server uses that separate local database. Put local provider settings in the ignored `.dev.vars` file if you want real email delivery on your machine.
 
 ```sh
 npm test

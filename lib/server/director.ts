@@ -14,7 +14,7 @@ import {
   type Standing,
   type Summary,
 } from "../tournament";
-import { rows, sendMail, sql, type Runtime } from "./access";
+import { cancelMail, rows, sendMail, sql, type Runtime } from "./access";
 import {
   decodeGame,
   initial,
@@ -69,9 +69,7 @@ function invitations(
       if (reminder && appointment - HOUR <= now) continue;
       const tag = reminder ? "reminder" : kind;
       notices.push({
-        id: [g.id, player, appointment, tag, reminder ? "" : g.data.stamp].join(
-          "/",
-        ),
+        id: [g.id, player, appointment, tag, g.data.stamp].join("/"),
         recipient: player,
         game: g.id,
         appointment,
@@ -150,6 +148,17 @@ export async function saveGame(
       g.version,
     ),
   ];
+  if (event === "confirm" || g.result) {
+    commands.push(
+      sql(
+        env.DB,
+        "UPDATE notices SET obsolete=1 WHERE game=? AND EXISTS(SELECT 1 FROM games WHERE id=? AND json_extract(data,'$.stamp')=?)",
+        g.id,
+        g.id,
+        g.data.stamp,
+      ),
+    );
+  }
   if (mail.length)
     commands.push(
       noticeInsert(env.DB, mail, { id: g.id, stamp: g.data.stamp }),
@@ -333,39 +342,53 @@ export async function deliver(env: Runtime, now: number) {
   if (!env.RESEND_API_KEY || !env.MAIL_FROM)
     return { sent: 0, mailReady: false };
   const db = env.DB;
-  const batch = await rows<Notice & { email: string }>(
+  const batch = await rows<
+    Notice & { email: string; provider_id: string | null; obsolete: number }
+  >(
     sql(
       db,
-      "SELECT n.*,a.email FROM notices n JOIN accounts a ON a.id=n.recipient WHERE n.due<=? ORDER BY n.due LIMIT 24",
+      "SELECT n.*,a.email FROM notices n JOIN accounts a ON a.id=n.recipient WHERE n.lease<=? AND (n.obsolete=1 OR n.provider_id IS NULL OR n.due<=?) ORDER BY n.obsolete DESC,n.due LIMIT 24",
+      now,
       now,
     ),
   );
   let sent = 0;
   for (const n of batch) {
-    if (n.appointment !== null) {
-      const g = await loadGame(db, n.game);
-      if (
-        !g ||
-        g.result ||
-        g.data.scheduled !== n.appointment ||
-        n.appointment + 10 * MINUTE < now
-      ) {
-        await sql(db, "DELETE FROM notices WHERE id=?", n.id).run();
-        continue;
-      }
-    }
     const claim = await sql(
       db,
-      "UPDATE notices SET due=? WHERE id=? AND due<=? RETURNING id",
+      "UPDATE notices SET lease=? WHERE id=? AND lease<=? RETURNING obsolete",
       now + 2 * MINUTE,
       n.id,
       now,
-    ).first();
+    ).first<{ obsolete: number }>();
     if (!claim) continue;
     try {
-      await sendMail(env, n.email, n.subject, n.body, "tournament/" + n.id);
+      const expired =
+        n.appointment !== null && n.appointment + 10 * MINUTE < now;
+      if (claim.obsolete || expired) {
+        if (n.provider_id && n.due > now) await cancelMail(env, n.provider_id);
+      } else if (!n.provider_id) {
+        const planned = n.due > now ? n.due : undefined;
+        const receipt = await sendMail(
+          env,
+          n.email,
+          n.subject,
+          n.body,
+          "tournament/" + n.id,
+          planned,
+        );
+        sent++;
+        if (planned) {
+          await sql(
+            db,
+            "UPDATE notices SET provider_id=?, lease=0 WHERE id=?",
+            receipt,
+            n.id,
+          ).run();
+          continue;
+        }
+      }
       await sql(db, "DELETE FROM notices WHERE id=?", n.id).run();
-      sent++;
     } catch {
       break;
     }
@@ -391,6 +414,11 @@ export async function maintain(env: Runtime, now: number) {
     ),
   ]);
   const delivery = await deliver(env, now);
-  await sql(env.DB, "UPDATE rate_limits SET count=? WHERE key='director' AND expires=?", now, now+MINUTE).run();
+  await sql(
+    env.DB,
+    "UPDATE rate_limits SET count=? WHERE key='director' AND expires=?",
+    now,
+    now + MINUTE,
+  ).run();
   return delivery;
 }

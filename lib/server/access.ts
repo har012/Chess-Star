@@ -111,9 +111,10 @@ export async function sendMail(
   subject: string,
   body: string,
   key: string,
+  scheduledAt?: number,
 ) {
   checkMailer(env);
-  const response = await fetch("https://api.resend.com/emails", {
+  const request: RequestInit = {
     method: "POST",
     headers: {
       Authorization: "Bearer " + env.RESEND_API_KEY,
@@ -126,13 +127,42 @@ export async function sendMail(
       subject,
       text: body,
       reply_to: ORGANIZER,
+      ...(scheduledAt
+        ? { scheduled_at: new Date(scheduledAt).toISOString() }
+        : {}),
     }),
-  });
+  };
+  let response = await fetch("https://api.resend.com/emails", request);
+  if (response.status === 429) {
+    const seconds = Math.max(
+      1,
+      Number(response.headers.get("retry-after") || 1),
+    );
+    if (seconds <= 3) {
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      response = await fetch("https://api.resend.com/emails", request);
+    }
+  }
   if (!response.ok)
     reject(
       503,
       "The email provider could not accept this message. Check the sender configuration or try again shortly.",
     );
+  const receipt = (await response.json()) as { id?: string };
+  if (!receipt.id)
+    reject(503, "The email provider could not confirm delivery.");
+  return receipt.id;
+}
+export async function cancelMail(env: Runtime, id: string) {
+  const response = await fetch(
+    "https://api.resend.com/emails/" + encodeURIComponent(id) + "/cancel",
+    {
+      method: "POST",
+      headers: { Authorization: "Bearer " + env.RESEND_API_KEY },
+    },
+  );
+  if (!response.ok && response.status !== 404 && response.status !== 409)
+    reject(503, "The scheduled email could not be updated.");
 }
 async function rateLimit(
   db: D1Database,
