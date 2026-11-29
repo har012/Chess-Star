@@ -1,0 +1,6 @@
+Chess piece illustrations by Colin M. L. Burnett (Cburnett)
+
+The twelve SVGs are distributed under the GNU General Public License, version 2 or any later version. The complete license is in GPL-2.0.txt in this directory. Each SVG is its own editable source.
+
+Artwork source: https://github.com/lichess-org/lila/tree/master/public/piece/cburnett
+Upstream license notice: https://github.com/lichess-org/lila/blob/master/COPYING.md
