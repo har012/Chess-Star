@@ -43,13 +43,14 @@ import {
 type Input = Record<string, unknown>;
 async function state(env: Runtime, user: Account | null, now: number) {
   const db = env.DB;
-  if (now >= OPENS) await maintain(env, now);
+  await maintain(env, now);
   const published = (
     await rows<{ id: number }>(db.prepare("SELECT id FROM rounds ORDER BY id"))
   ).map((r) => r.id);
   const publicState = {
     now,
     lastScheduledRun: (await db.prepare("SELECT count FROM rate_limits WHERE key='cron-heartbeat'").first<{count:number}>())?.count ?? null,
+    lastProcessedAt: (await db.prepare("SELECT count FROM rate_limits WHERE key='director'").first<{count:number}>())?.count || null,
     published,
     mailReady: !!env.RESEND_API_KEY && !!env.MAIL_FROM,
   };

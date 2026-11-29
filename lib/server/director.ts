@@ -390,5 +390,7 @@ export async function maintain(env: Runtime, now: number) {
       now,
     ),
   ]);
-  return deliver(env, now);
+  const delivery = await deliver(env, now);
+  await sql(env.DB, "UPDATE rate_limits SET count=? WHERE key='director' AND expires=?", now, now+MINUTE).run();
+  return delivery;
 }
