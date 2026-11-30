@@ -1,5 +1,6 @@
 # Dependencies
 /node_modules/
+/mongo-service/node_modules/
 /.pnp
 .pnp.*
 # Keep authored Yarn tooling if the project adopts Yarn.
@@ -30,6 +31,9 @@ yarn-error.log*
 .env*
 .dev.vars*
 *.pem
+client_secret_*.json
+gmail-client.json
+gmail-sender.json
 
 # Checkout-local tool state
 /.wrangler/

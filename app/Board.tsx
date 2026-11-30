@@ -412,6 +412,24 @@ export default function MatchBoard({
               <p>{d.rapidMoves.join(" ") || "Draw by agreement"}</p>
             </details>
           )}
+          {game.awaitingReceipt && (
+            <div className="chips">
+              <button
+                className="secondary"
+                disabled={busy}
+                onClick={() => play("receipt")}
+              >
+                I received my replay
+              </button>
+              <button
+                className="textbtn"
+                disabled={busy}
+                onClick={() => play("resend")}
+              >
+                Resend my replay
+              </button>
+            </div>
+          )}
           <div className="chips">
             <button className="textbtn" onClick={() => flip(!flipped)}>
               <RotateCcw size={15} />

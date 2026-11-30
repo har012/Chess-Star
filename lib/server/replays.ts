@@ -1,6 +1,8 @@
+import { queries } from "./queries";
 import { Chess } from "chess.js";
 import { MINUTE, ROUND_LABEL } from "../tournament";
-import { rows, sendMail, sql, type Runtime } from "./access";
+import { mailReady, rows, sendMail, sql, type Runtime } from "./access";
+import { gmailReady } from "./gmail";
 import { decodeGame, type Game, type StoredGame } from "./game";
 
 export function replayFile(game: Game, white: string, black: string) {
@@ -72,34 +74,18 @@ type Job = {
   attempt: number;
 };
 export async function processReplays(env: Runtime, now: number) {
-  if (!env.MAIL_FROM || !env.RESEND_API_KEY) return;
+  if (!mailReady(env)) return;
   const db = env.DB;
-  const candidates =
-    " FROM games WHERE result IS NOT NULL AND white IS NOT NULL AND black IS NOT NULL AND json_extract(data,'$.replayPurgedAt') IS NULL";
-  await db.batch(
-    ["white", "black"].map((side) =>
-      db.prepare(
-        "INSERT OR IGNORE INTO replay_delivery(id,game,player,revision,state,next) SELECT id||'/'||version||'/'||" +
-          side +
-          ",id," +
-          side +
-          ",version,'pending',0" +
-          candidates,
-      ),
-    ),
-  );
-  const jobs = await rows<Job>(
-    sql(
-      db,
-      "SELECT r.*,a.email,w.name AS white_name,b.name AS black_name FROM replay_delivery r JOIN games g ON g.id=r.game AND g.version=r.revision JOIN accounts a ON a.id=r.player JOIN entries w ON w.id=g.white JOIN entries b ON b.id=g.black WHERE r.state='pending' AND r.next<=? ORDER BY r.next LIMIT 12",
-      now,
-    ),
-  );
+  await db.batch([
+    db.prepare(queries.enqueueWhiteReplay),
+    db.prepare(queries.enqueueBlackReplay),
+  ]);
+  const jobs = await rows<Job>(sql(db, queries.dueReplays, now));
   for (const job of jobs) {
     const lease = now + 2 * MINUTE;
     const claimed = await sql(
       db,
-      "UPDATE replay_delivery SET next=? WHERE id=? AND state='pending' AND next<=? RETURNING id",
+      queries.claimReplay,
       lease,
       job.id,
       now,
@@ -109,7 +95,7 @@ export async function processReplays(env: Runtime, now: number) {
       if (!job.provider) {
         const row = await sql(
           db,
-          "SELECT * FROM games WHERE id=? AND version=?",
+          queries.gameRevision,
           job.game,
           job.revision,
         ).first<StoredGame>();
@@ -132,14 +118,19 @@ export async function processReplays(env: Runtime, now: number) {
             job.black_name +
             ".\n" +
             game.data.reason +
-            "\n\nOpen the attached PGN in a chess viewer to replay the moves. Keep this copy for your records.",
+            "\n\nOpen the attached PGN in a chess viewer to replay the moves. Keep this copy for your records." +
+            (gmailReady(env)
+              ? "\n\nAfter saving it, open My matches, select this game and confirm receipt."
+              : ""),
           "replay/" + job.id + "/" + job.attempt,
           undefined,
           { filename: "chess-star-" + game.id + ".pgn", content },
         );
         await sql(
           db,
-          "UPDATE replay_delivery SET provider=?,next=? WHERE id=? AND next=?",
+          provider.startsWith("gmail/")
+            ? queries.awaitPlayer
+            : queries.scheduleReplay,
           provider,
           now + MINUTE,
           job.id,
@@ -167,7 +158,7 @@ export async function processReplays(env: Runtime, now: number) {
             : "pending";
         await sql(
           db,
-          "UPDATE replay_delivery SET state=?,next=? WHERE id=? AND next=?",
+          queries.updateReplay,
           state,
           now + 5 * MINUTE,
           job.id,
@@ -180,13 +171,7 @@ export async function processReplays(env: Runtime, now: number) {
   }
   // The receipt check and erasure take place in the same database statement.
   await db.batch([
-    sql(
-      db,
-      "UPDATE games SET data=json_set(data,'$.moves',json('[]'),'$.rapidMoves',NULL,'$.ready',json('[]'),'$.proposal',NULL,'$.replayPurgedAt',?),version=version+1 WHERE result IS NOT NULL AND json_extract(data,'$.replayPurgedAt') IS NULL AND 2=(SELECT COUNT(DISTINCT r.player) FROM replay_delivery r WHERE r.game=games.id AND r.revision=games.version AND r.player IN(games.white,games.black) AND r.state='delivered')",
-      now,
-    ),
-    db.prepare(
-      "DELETE FROM replay_delivery WHERE NOT EXISTS (SELECT 1 FROM games g WHERE g.id=replay_delivery.game AND g.version=replay_delivery.revision)",
-    ),
+    sql(db, queries.purgeReplays, now),
+    db.prepare(queries.removeOldReceipts),
   ]);
 }

@@ -32,6 +32,7 @@ export type TournamentState = {
   mine: MyMatch[];
 };
 export type BoardData = Game & {
+  awaitingReceipt: boolean;
   whiteName: string;
   blackName: string;
   now: number;

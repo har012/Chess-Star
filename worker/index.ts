@@ -1,3 +1,5 @@
+import { runtime as storageRuntime } from "../lib/server/storage";
+import { queries } from "../lib/server/queries";
 import handler from "vinext/server/fetch-handler";
 import { maintain } from "../lib/server/director";
 import type { Runtime } from "../lib/server/access";
@@ -10,13 +12,12 @@ const worker = {
     env: Cloudflare.Env,
     ctx: ExecutionContext,
   ) {
-    const runtime = env as Runtime;
+    const runtime = storageRuntime(env as Runtime);
+    if (!runtime?.DB) return;
     const time = event.scheduledTime;
     ctx.waitUntil(
       maintain(runtime, time).then(() =>
-        runtime.DB.prepare(
-          "INSERT INTO rate_limits(key,count,expires) VALUES('cron-heartbeat',?,?) ON CONFLICT(key) DO UPDATE SET count=excluded.count,expires=excluded.expires",
-        )
+        runtime.DB.prepare(queries.recordHeartbeat)
           .bind(time, time + 259200000)
           .run(),
       ),

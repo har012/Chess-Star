@@ -1,7 +1,10 @@
+import type { Storage, Statement } from "./storage";
+import { queries } from "./queries";
+import { gmailReady, gmailSend, type GmailSettings } from "./gmail";
 import { DOMAINS, MINUTE, ORGANIZER } from "../tournament";
 
-export type Runtime = {
-  DB: D1Database;
+export type Runtime = GmailSettings & {
+  DB: Storage;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
   SITE_ORIGIN?: string;
@@ -20,11 +23,11 @@ export function reject(status: number, message: string): never {
   throw new Problem(status, message);
 }
 export const sql = (
-  db: D1Database,
+  db: Storage,
   query: string,
   ...args: (string | number | null)[]
 ) => db.prepare(query).bind(...args);
-export async function rows<T>(statement: D1PreparedStatement) {
+export async function rows<T>(statement: Statement) {
   return (await statement.all<T>()).results;
 }
 export const normalize = (value: unknown) =>
@@ -32,12 +35,12 @@ export const normalize = (value: unknown) =>
 export const validEmail = (email: string) =>
   email.length <= 254 &&
   /^[a-z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email);
-export async function eligible(db: D1Database, email: string) {
+export async function eligible(db: Storage, email: string) {
   if (!validEmail(email)) return false;
   return (
     email === ORGANIZER ||
     DOMAINS.includes(email.split("@")[1]) ||
-    !!(await sql(db, "SELECT 1 FROM guests WHERE email=?", email).first())
+    !!(await sql(db, queries.findGuest, email).first())
   );
 }
 export function token() {
@@ -92,18 +95,21 @@ export async function account(request: Request, env: Runtime, now: number) {
   if (!/^[a-f0-9]{64}$/.test(raw)) return null;
   const user = await sql(
     env.DB,
-    "SELECT a.id,a.email FROM sessions s JOIN accounts a ON s.user=a.id WHERE s.token=? AND s.expires>?",
+    queries.sessionAccount,
     await digest(raw),
     now,
   ).first<Account>();
   return user && (await eligible(env.DB, user.email)) ? user : null;
 }
 export function checkMailer(env: Runtime) {
-  if (!env.RESEND_API_KEY || !env.MAIL_FROM)
+  if (!mailReady(env))
     reject(
       503,
       "Email delivery is awaiting organizer setup. Please try again once the tournament sender is connected.",
     );
+}
+export function mailReady(env: Runtime) {
+  return gmailReady(env) || Boolean(env.RESEND_API_KEY && env.MAIL_FROM);
 }
 export async function sendMail(
   env: Runtime,
@@ -115,6 +121,17 @@ export async function sendMail(
   attachment?: { filename: string; content: string },
 ) {
   checkMailer(env);
+  if (gmailReady(env)) {
+    if (scheduledAt) reject(503, "Gmail reminders must be sent when due.");
+    try {
+      return await gmailSend(env, to, subject, body, attachment);
+    } catch {
+      return reject(
+        503,
+        "Gmail could not send this email. Check the organizer’s Google authorization and try again.",
+      );
+    }
+  }
   const request: RequestInit = {
     method: "POST",
     headers: {
@@ -167,7 +184,7 @@ export async function cancelMail(env: Runtime, id: string) {
     reject(503, "The scheduled email could not be updated.");
 }
 async function rateLimit(
-  db: D1Database,
+  db: Storage,
   key: string,
   now: number,
   maximum: number,
@@ -176,7 +193,7 @@ async function rateLimit(
   const bucket = Math.floor(now / window);
   const row = await sql(
     db,
-    "INSERT INTO rate_limits(key,count,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=count+1 RETURNING count",
+    queries.countAttempt,
     await digest(bucket + "|" + key),
     (bucket + 1) * window,
   ).first<{ count: number }>();
@@ -208,7 +225,7 @@ export async function requestCode(
     ticketHash = await digest(ticket);
   const saved = await sql(
     env.DB,
-    "INSERT INTO challenges(ticket,email,digest,attempts,created,expires) VALUES(?,?,?,5,?,?) ON CONFLICT(email) DO UPDATE SET ticket=excluded.ticket,digest=excluded.digest,attempts=5,created=excluded.created,expires=excluded.expires WHERE challenges.created<=? RETURNING ticket",
+    queries.storeChallenge,
     ticketHash,
     email,
     await digest(ticket + "|" + code),
@@ -231,11 +248,7 @@ export async function requestCode(
       "otp-" + ticketHash,
     );
   } catch (error) {
-    await sql(
-      env.DB,
-      "DELETE FROM challenges WHERE ticket=?",
-      ticketHash,
-    ).run();
+    await sql(env.DB, queries.discardChallenge, ticketHash).run();
     throw error;
   }
   return json({ ok: true }, 200, [cookie(req, "chess_ticket", ticket, 600)]);
@@ -255,47 +268,44 @@ export async function verifyCode(
     );
   if (!/^[a-f0-9]{64}$/.test(ticket) || !/^\d{6}$/.test(code)) return invalid();
   const hash = await digest(ticket);
-  const challenge = await sql(
-    env.DB,
-    "UPDATE challenges SET attempts=attempts-1 WHERE ticket=? AND attempts>0 AND expires>? RETURNING email,digest",
-    hash,
-    now,
-  ).first<{ email: string; digest: string }>();
+  const challenge = await sql(env.DB, queries.tryChallenge, hash, now).first<{
+    email: string;
+    digest: string;
+  }>();
   if (!challenge || challenge.digest !== (await digest(ticket + "|" + code)))
     return invalid();
   if (!(await eligible(env.DB, challenge.email)))
     reject(403, "This address is no longer approved.");
-  const deleted = await sql(
-    env.DB,
-    "DELETE FROM challenges WHERE ticket=? RETURNING ticket",
-    hash,
-  ).first();
+  const deleted = await sql(env.DB, queries.consumeChallenge, hash).first();
   if (!deleted) return invalid();
-  const raw = token();
-  await env.DB.batch([
-    sql(
-      env.DB,
-      "INSERT INTO accounts(id,email) VALUES(?,?) ON CONFLICT(email) DO NOTHING",
-      crypto.randomUUID(),
-      challenge.email,
-    ),
-    sql(
-      env.DB,
-      "INSERT INTO sessions(token,user,expires) SELECT ?,id,? FROM accounts WHERE email=?",
-      await digest(raw),
-      now + 30 * 24 * 60 * MINUTE,
-      challenge.email,
-    ),
-  ]);
   return json({ ok: true }, 200, [
-    cookie(req, "chess_session", raw, 30 * 86400),
+    await sessionCookie(req, env.DB, challenge.email, now),
     cookie(req, "chess_ticket", "", 0),
   ]);
+}
+export async function sessionCookie(
+  req: Request,
+  db: Storage,
+  email: string,
+  now: number,
+) {
+  const raw = token();
+  await db.batch([
+    sql(db, queries.ensureAccount, crypto.randomUUID(), email),
+    sql(
+      db,
+      queries.createSession,
+      await digest(raw),
+      now + 30 * 24 * 60 * MINUTE,
+      email,
+    ),
+  ]);
+  return cookie(req, "chess_session", raw, 30 * 86400);
 }
 export async function signOut(req: Request, env: Runtime) {
   await sql(
     env.DB,
-    "DELETE FROM sessions WHERE token=?",
+    queries.deleteSession,
     await digest(cookieValue(req, "chess_session")),
   ).run();
   return json({ ok: true }, 200, [cookie(req, "chess_session", "", 0)]);

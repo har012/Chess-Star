@@ -1,3 +1,4 @@
+import { MongoStorage } from "../lib/server/storage";
 import test from "node:test";
 import { Chess } from "chess.js";
 import { processReplays, replayFile } from "../lib/server/replays";
@@ -18,6 +19,70 @@ import {
   type Summary,
 } from "../lib/tournament";
 import type { Runtime } from "../lib/server/access";
+import { queries } from "../lib/server/queries";
+
+test("Gmail sends due reminders and retains the PGN until both players acknowledge", async (t) => {
+  const { db, sqlite } = database();
+  t.after(() => sqlite.close());
+  const env: Runtime = {
+    DB: db,
+    GMAIL_CLIENT_ID: "test",
+    GMAIL_CLIENT_SECRET: "test",
+    GMAIL_REFRESH_TOKEN: "test",
+  };
+  const mail: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, req: RequestInit) => {
+    if (url === "https://oauth2.googleapis.com/token")
+      return Response.json({ access_token: "test" });
+    assert.equal(
+      url,
+      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    );
+    mail.push(
+      Buffer.from(JSON.parse(String(req.body)).raw, "base64url").toString(),
+    );
+    return Response.json({ id: String(mail.length) });
+  });
+  const now = ROUNDS[0].slot;
+  for (const id of ["w", "b"]) {
+    sqlite
+      .prepare("INSERT INTO accounts(id,email) VALUES (?,?)")
+      .run(id, id + "@pe.iitr.ac.in");
+    sqlite
+      .prepare("INSERT INTO entries(id,name,joined,pool) VALUES (?,?,?,?)")
+      .run(id, id, now, "championship");
+  }
+  sqlite
+    .prepare(
+      "INSERT INTO notices(id,recipient,subject,body,due) VALUES ('n','w','Reminder','Hello',?)",
+    )
+    .run(now + MINUTE);
+  assert.equal((await deliver(env, now)).sent, 0);
+  assert.equal((await deliver(env, now + MINUTE)).sent, 1);
+  const data = initial(now - 1000, now + 1000, now);
+  data.moves = ["e4"];
+  sqlite
+    .prepare(
+      "INSERT INTO games(id,round,slot,white,black,result,winner,data,version) VALUES ('match',1,0,'w','b','white','w',?,0)",
+    )
+    .run(JSON.stringify(data));
+  await processReplays(env, now);
+  assert.equal(mail.length, 3);
+  assert.match(mail[1], /Content-Disposition: attachment/);
+  assert.match(mail[1], /gensec\.sports\.sre@iitr\.ac\.in/);
+  const moves = () =>
+    JSON.parse(
+      String(
+        sqlite.prepare("SELECT data FROM games WHERE id='match'").get()?.data,
+      ),
+    ).moves;
+  await db.prepare(queries.confirmPlayer).bind("match/0/w").run();
+  await processReplays(env, now + MINUTE);
+  assert.deepEqual(moves(), ["e4"]);
+  await db.prepare(queries.confirmPlayer).bind("match/0/b").run();
+  await processReplays(env, now + 2 * MINUTE);
+  assert.deepEqual(moves(), []);
+});
 
 function database() {
   const sqlite = new DatabaseSync(":memory:");
@@ -65,8 +130,15 @@ function database() {
 test("verified entry, guests, round scheduling, a complete on-site game, and standings", async (t) => {
   const { db, sqlite } = database();
   t.after(() => sqlite.close());
+  const mongo = process.env.CHESS_TEST_MONGODB_URI
+    ? await (
+        await import("../mongo-service/test-database.mjs")
+      ).testDatabase(process.env.CHESS_TEST_MONGODB_URI)
+    : null;
+  if (mongo) t.after(() => mongo.close());
+  const realFetch = globalThis.fetch;
   const env: Runtime = {
-    DB: db,
+    DB: mongo ? new MongoStorage(mongo.endpoint, mongo.token) : db,
     MAIL_FROM: "tournament@example.test",
     RESEND_API_KEY: "test-only",
     SITE_ORIGIN: "https://tournament.test",
@@ -84,6 +156,8 @@ test("verified entry, guests, round scheduling, a complete on-site game, and sta
     globalThis,
     "fetch",
     async (_url: unknown, opts: RequestInit) => {
+      if (mongo && String(_url).startsWith(mongo.endpoint + "/"))
+        return realFetch(String(_url), opts);
       if (!opts.body && !String(_url).endsWith("/cancel"))
         return Response.json({
           last_event: receipts.get(String(_url).split("/").pop()!) ?? "sent",
@@ -254,7 +328,9 @@ test("verified entry, guests, round scheduling, a complete on-site game, and sta
   assert.equal((await get()).data.moves.length, 0);
   assert.ok((await get()).data.replayPurgedAt);
   assert.equal(
-    sqlite.prepare("SELECT count(*) n FROM replay_delivery").get()?.n,
+    mongo
+      ? await mongo.db.collection("replay_delivery").countDocuments()
+      : sqlite.prepare("SELECT count(*) n FROM replay_delivery").get()?.n,
     0,
   );
   assert.equal((await request("state", white)).data.standings[0].points, 1);
@@ -360,50 +436,92 @@ test("knockout replay, clock expiry and no-show rulings work at their deadlines"
 test("playoff seeding advances winners and late pairs receive consolation invitations", async (t) => {
   const { db, sqlite } = database();
   t.after(() => sqlite.close());
-  const env: Runtime = { DB: db };
-  for (let i = 0; i < 10; i++) {
-    const id = "p" + i;
-    sqlite
-      .prepare("INSERT INTO entries VALUES(?,?,?,?)")
-      .run(id, id, ROUNDS[0].start - 10000 + i, "championship");
+  const mongo = process.env.CHESS_TEST_MONGODB_URI
+    ? await (
+        await import("../mongo-service/test-database.mjs")
+      ).testDatabase(process.env.CHESS_TEST_MONGODB_URI)
+    : null;
+  if (mongo) t.after(() => mongo.close());
+  const env: Runtime = {
+    DB: mongo ? new MongoStorage(mongo.endpoint, mongo.token) : db,
+  };
+  async function insertEntry(id: string, joined: number, pool: string) {
+    if (mongo)
+      await mongo.db
+        .collection("entries")
+        .insertOne({ id, name: id, joined, pool });
+    else
+      sqlite
+        .prepare("INSERT INTO entries VALUES(?,?,?,?)")
+        .run(id, id, joined, pool);
   }
+  for (let i = 0; i < 10; i++)
+    await insertEntry("p" + i, ROUNDS[0].start - 10000 + i, "championship");
   for (const r of ROUNDS) {
     await advance(env, r.start);
-    const games = sqlite
-      .prepare("SELECT * FROM games WHERE round=? ORDER BY slot")
-      .all(r.id);
+    const games = mongo
+      ? await mongo.db
+          .collection("games")
+          .find({ round: r.id })
+          .sort({ slot: 1 })
+          .toArray()
+      : sqlite
+          .prepare("SELECT * FROM games WHERE round=? ORDER BY slot")
+          .all(r.id);
     assert.equal(
       games.length,
       r.id <= 5 ? 5 : r.id === 6 ? 4 : r.id === 7 ? 2 : 1,
     );
     for (const g of games) {
       assert.ok(g.white && g.black);
-      sqlite
-        .prepare("UPDATE games SET result='white',winner=white WHERE id=?")
-        .run(g.id);
+      if (mongo)
+        await mongo.db
+          .collection("games")
+          .updateOne(
+            { id: g.id },
+            { $set: { result: "white", winner: g.white } },
+          );
+      else
+        sqlite
+          .prepare("UPDATE games SET result='white',winner=white WHERE id=?")
+          .run(g.id);
     }
     if (r.id === 5) {
       for (const id of ["late1", "late2"])
-        sqlite
-          .prepare("INSERT INTO entries VALUES(?,?,?,?)")
-          .run(id, id, r.start + 1, "consolation");
+        await insertEntry(id, r.start + 1, "consolation");
       await advance(env, r.start + 2);
       await advance(env, r.start + 3);
-      assert.equal(
-        sqlite.prepare("SELECT COUNT(*) n FROM games WHERE round=0").get()?.n,
-        1,
-      );
-      assert.equal(
-        sqlite
-          .prepare(
-            "SELECT COUNT(*) n FROM notices WHERE game IN (SELECT id FROM games WHERE round=0)",
-          )
-          .get()?.n,
-        4,
-      );
+      if (mongo) {
+        const games = await mongo.db
+          .collection("games")
+          .find({ round: 0 })
+          .toArray();
+        assert.equal(games.length, 1);
+        assert.equal(
+          await mongo.db
+            .collection("notices")
+            .countDocuments({ game: games[0].id }),
+          4,
+        );
+      } else {
+        assert.equal(
+          sqlite.prepare("SELECT COUNT(*) n FROM games WHERE round=0").get()?.n,
+          1,
+        );
+        assert.equal(
+          sqlite
+            .prepare(
+              "SELECT COUNT(*) n FROM notices WHERE game IN (SELECT id FROM games WHERE round=0)",
+            )
+            .get()?.n,
+          4,
+        );
+      }
     }
   }
-  const final = sqlite.prepare("SELECT winner FROM games WHERE round=8").get();
+  const final = mongo
+    ? await mongo.db.collection("games").findOne({ round: 8 })
+    : sqlite.prepare("SELECT winner FROM games WHERE round=8").get();
   assert.ok(final?.winner);
 });
 

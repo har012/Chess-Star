@@ -1,3 +1,4 @@
+import { queries } from "./queries";
 import { processReplays } from "./replays";
 import {
   CLOSES,
@@ -10,6 +11,7 @@ import {
 } from "../tournament";
 import {
   account,
+  mailReady,
   json,
   normalize,
   Problem,
@@ -46,32 +48,20 @@ async function state(env: Runtime, user: Account | null, now: number) {
   const db = env.DB;
   await maintain(env, now);
   const published = (
-    await rows<{ id: number }>(db.prepare("SELECT id FROM rounds ORDER BY id"))
+    await rows<{ id: number }>(db.prepare(queries.rounds))
   ).map((r) => r.id);
   const publicState = {
     now,
     lastScheduledRun:
-      (
-        await db
-          .prepare("SELECT count FROM rate_limits WHERE key='cron-heartbeat'")
-          .first<{ count: number }>()
-      )?.count ?? null,
+      (await db.prepare(queries.heartbeat).first<{ count: number }>())?.count ??
+      null,
     lastProcessedAt:
-      (
-        await db
-          .prepare("SELECT count FROM rate_limits WHERE key='director'")
-          .first<{ count: number }>()
-      )?.count || null,
+      (await db.prepare(queries.lastRun).first<{ count: number }>())?.count ||
+      null,
     pendingDelivery:
-      (
-        await db
-          .prepare(
-            "SELECT COUNT(*) AS n FROM notices WHERE provider_id IS NULL OR obsolete=1",
-          )
-          .first<{ n: number }>()
-      )?.n ?? 0,
+      (await db.prepare(queries.pendingNotices).first<{ n: number }>())?.n ?? 0,
     published,
-    mailReady: !!env.RESEND_API_KEY && !!env.MAIL_FROM,
+    mailReady: mailReady(env),
   };
   if (!user)
     return {
@@ -85,14 +75,7 @@ async function state(env: Runtime, user: Account | null, now: number) {
   const [entries, history, mine] = await Promise.all([
     allEntries(db),
     summaries(db),
-    rows<StoredGame>(
-      sql(
-        db,
-        "SELECT * FROM games WHERE white=? OR black=? ORDER BY round,slot",
-        user.id,
-        user.id,
-      ),
-    ),
+    rows<StoredGame>(sql(db, queries.myGames, user.id, user.id)),
   ]);
   const names = new Map(entries.map((e) => [e.id, e.name]));
   function named(g: {
@@ -138,17 +121,20 @@ async function state(env: Runtime, user: Account | null, now: number) {
     }),
   };
 }
-async function board(env: Runtime, g: Game, now: number) {
+async function board(env: Runtime, g: Game, now: number, user: Account) {
   const names = await rows<{ id: string; name: string }>(
-    sql(
-      env.DB,
-      "SELECT id,name FROM entries WHERE id=? OR id=?",
-      g.white,
-      g.black,
-    ),
+    sql(env.DB, queries.playerNames, g.white, g.black),
   );
   return {
     ...g,
+    awaitingReceipt:
+      !!g.result &&
+      !g.data.replayPurgedAt &&
+      !!(await sql(
+        env.DB,
+        queries.awaitingPlayer,
+        [g.id, g.version, user.id].join("/"),
+      ).first()),
     whiteName: names.find((p) => p.id === g.white)?.name ?? "Bye",
     blackName: names.find((p) => p.id === g.black)?.name ?? "Bye",
     now,
@@ -186,29 +172,18 @@ async function organizer(
   const db = env.DB;
   if (method === "GET" && path === "admin") {
     const [guests, reports, backlog] = await Promise.all([
-      rows<{ email: string }>(
-        db.prepare("SELECT email FROM guests ORDER BY email"),
-      ),
-      rows(
-        db.prepare(
-          "SELECT d.id,d.game,d.note,d.resolution,e.name FROM disputes d JOIN entries e ON e.id=d.player ORDER BY d.created DESC LIMIT 100",
-        ),
-      ),
-      db.prepare("SELECT COUNT(*) AS n FROM notices").first<{ n: number }>(),
+      rows<{ email: string }>(db.prepare(queries.guests)),
+      rows(db.prepare(queries.reports)),
+      db.prepare(queries.noticeCount).first<{ n: number }>(),
     ]);
     return json({
       guests: guests.map((g) => g.email),
       reports,
       queued: backlog?.n ?? 0,
       failedReplays:
-        (
-          await db
-            .prepare(
-              "SELECT COUNT(*) AS n FROM replay_delivery WHERE state='failed'",
-            )
-            .first<{ n: number }>()
-        )?.n ?? 0,
-      mailReady: !!env.MAIL_FROM && !!env.RESEND_API_KEY,
+        (await db.prepare(queries.failedReplays).first<{ n: number }>())?.n ??
+        0,
+      mailReady: mailReady(env),
     });
   }
   if (method !== "POST") reject(405, "Choose a supported action.");
@@ -223,22 +198,15 @@ async function organizer(
         400,
         "Enter an individual address outside the three automatically admitted domains.",
       );
-    if (input.remove === true)
-      await sql(db, "DELETE FROM guests WHERE email=?", email).run();
-    else
-      await sql(
-        db,
-        "INSERT OR IGNORE INTO guests(email,added) VALUES(?,?)",
-        email,
-        now,
-      ).run();
+    if (input.remove === true) await sql(db, queries.removeGuest, email).run();
+    else await sql(db, queries.addGuest, email, now).run();
   } else if (path === "admin/resolve") {
     const note = String(input.note ?? "").trim();
     if (note.length < 4 || note.length > 300)
       reject(400, "Add a decision of 4–300 characters.");
     const saved = await sql(
       db,
-      "UPDATE disputes SET resolution=? WHERE id=? AND resolution IS NULL RETURNING id",
+      queries.resolveReport,
       note,
       String(input.id),
     ).first();
@@ -259,11 +227,7 @@ async function organizer(
     if (!(await saveGame(env, game, now)))
       reject(409, "The board changed. Reload it and review the result.");
   } else if (path === "admin/retry-replays") {
-    await db
-      .prepare(
-        "UPDATE replay_delivery SET state='pending',provider=NULL,next=0,attempt=attempt+1 WHERE state='failed'",
-      )
-      .run();
+    await db.prepare(queries.retryReplays).run();
     await processReplays(env, now);
   } else if (path === "admin/run") {
     await maintain(env, now);
@@ -273,14 +237,14 @@ async function organizer(
 }
 export async function handleApi(
   req: Request,
-  env: Runtime,
+  env: Runtime | null,
   now = Date.now(),
 ): Promise<Response> {
   try {
     const url = new URL(req.url),
       path = url.pathname.replace(/^\/api\/chess\/?/, "").replace(/\/$/, ""),
       method = req.method;
-    if (!env.DB) reject(503, "Tournament storage is temporarily unavailable.");
+    if (!env?.DB) reject(503, "Tournament storage is temporarily unavailable.");
     if (path === "jobs" && method === "POST") {
       if (
         !env.JOB_TOKEN ||
@@ -342,7 +306,7 @@ export async function handleApi(
         );
       await sql(
         env.DB,
-        "INSERT INTO entries(id,name,joined,pool) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
+        queries.addEntry,
         user.id,
         name,
         now,
@@ -356,26 +320,38 @@ export async function handleApi(
     if (match) {
       const [, id, verb] = match,
         game = await currentGame(env, id, user, now);
-      if (method === "GET" && !verb) return json(await board(env, game, now));
+      if (method === "GET" && !verb)
+        return json(await board(env, game, now, user));
       if (method !== "POST" || !verb) reject(405, "Unsupported match action.");
       if (user.id !== game.white && user.id !== game.black)
         reject(403, "Only an assigned player can play this match.");
+      if (verb === "receipt" || verb === "resend") {
+        if (game.version !== input.version)
+          reject(409, "Refresh the match before confirming.");
+        const job = [id, game.version, user.id].join("/");
+        const change =
+          verb === "receipt"
+            ? sql(env.DB, queries.confirmPlayer, job)
+            : sql(env.DB, queries.resendPlayer, job, now);
+        if (!(await change.run()).meta.changes)
+          reject(
+            409,
+            "Refresh the board. A new replay can be requested after one minute.",
+          );
+        await processReplays(env, now);
+        return json(
+          await board(env, await currentGame(env, id, user, now), now, user),
+        );
+      }
       if (verb === "report") {
         const note = typeof input.note === "string" ? input.note.trim() : "";
         if (note.length < 8 || note.length > 600)
           reject(400, "Describe the issue in 8–600 characters.");
-        if (
-          await sql(
-            env.DB,
-            "SELECT id FROM disputes WHERE game=? AND player=? AND resolution IS NULL",
-            id,
-            user.id,
-          ).first()
-        )
+        if (await sql(env.DB, queries.openReport, id, user.id).first())
           reject(409, "Your existing report is awaiting review.");
         await sql(
           env.DB,
-          "INSERT INTO disputes(id,game,player,note,created) VALUES(?,?,?,?,?)",
+          queries.addReport,
           crypto.randomUUID(),
           id,
           user.id,
@@ -396,7 +372,7 @@ export async function handleApi(
       if (verb === "confirm" || verb === "propose" || game.result)
         await deliver(env, now);
       if (game.result) await processReplays(env, now);
-      return json(await board(env, game, now));
+      return json(await board(env, game, now, user));
     }
     reject(404, "Tournament page not found.");
   } catch (e) {
