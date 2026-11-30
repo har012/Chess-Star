@@ -1,4 +1,4 @@
-import type { Runtime } from "./access";
+import { Problem, type Runtime } from "./access";
 import { queries } from "./queries";
 
 type Value = string | number | null;
@@ -18,6 +18,42 @@ const names = new Map<string, string>(
   Object.entries(queries).map(([name, query]) => [query, name]),
 );
 
+// Keep only a timestamp across Worker requests. Each request owns its own fetch.
+let readyOrigin = "";
+let lastReady = 0;
+
+function unavailable(detail: string): never {
+  lastReady = 0;
+  console.error("MongoDB gateway unavailable", detail);
+  throw new Problem(503, "Chess Star could not reach the tournament database. Please try again in a minute.");
+}
+
+async function waitForGateway(endpoint: URL) {
+  if (readyOrigin === endpoint.origin && Date.now() - lastReady < 5 * 60_000) return;
+  const health = new URL("/health", endpoint);
+  const signal = AbortSignal.timeout(75_000);
+  let detail = "Readiness check timed out";
+  let delay = 1000;
+  while (!signal.aborted) {
+    try {
+      const res = await fetch(health, { redirect: "manual", cache: "no-store", signal });
+      if (res.ok && (await res.json() as { ready?: boolean }).ready === true) {
+        readyOrigin = endpoint.origin;
+        lastReady = Date.now();
+        return;
+      }
+      detail = "Readiness check returned " + res.status;
+      await res.body?.cancel().catch(() => {});
+      if (res.status >= 300 && res.status < 500 && res.status !== 429) break;
+    } catch {
+      detail = "Readiness check could not reach the gateway";
+    }
+    if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, delay));
+    delay = Math.min(delay * 2, 8000);
+  }
+  unavailable(detail);
+}
+
 export class MongoStorage implements Storage {
   constructor(
     private origin: string,
@@ -29,18 +65,24 @@ export class MongoStorage implements Storage {
       endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1";
     if ((!local && endpoint.protocol !== "https:") || !this.token)
       throw Error("MongoDB gateway settings are incomplete.");
+    if (!local) await waitForGateway(endpoint);
+    // Only readiness checks are retried. An interrupted write may already have committed.
     const res = await fetch(endpoint, {
       method: "POST",
       redirect: "manual",
-      // A sleeping Render instance can take over 50 seconds to accept the first request.
       signal: AbortSignal.timeout(90000),
       headers: {
         Authorization: "Bearer " + this.token,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ operations: commands }),
-    });
+    }).catch(() => unavailable("Operation request failed"));
+    if (res.status >= 500) unavailable("Operation returned " + res.status);
     if (!res.ok) throw Error("MongoDB gateway returned " + res.status);
+    if (!local) {
+      readyOrigin = endpoint.origin;
+      lastReady = Date.now();
+    }
     return (await res.json()) as unknown[];
   }
   prepare(query: string) {
