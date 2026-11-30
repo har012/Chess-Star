@@ -32,7 +32,8 @@ export class MongoStorage implements Storage {
     const res = await fetch(endpoint, {
       method: "POST",
       redirect: "manual",
-      signal: AbortSignal.timeout(30000),
+      // A sleeping Render instance can take over 50 seconds to accept the first request.
+      signal: AbortSignal.timeout(90000),
       headers: {
         Authorization: "Bearer " + this.token,
         "Content-Type": "application/json",

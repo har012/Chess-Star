@@ -20,8 +20,14 @@ export function createGateway(client, db, secret) {
       });
       res.end(JSON.stringify(data));
     };
-    if (req.method === "GET" && req.url === "/health")
-      return send(200, { ready: true });
+    if (req.method === "GET" && req.url === "/health") {
+      try {
+        await db.command({ ping: 1 }, { timeoutMS: 5000 });
+        return send(200, { ready: true });
+      } catch {
+        return send(503, { ready: false });
+      }
+    }
     if (req.url !== "/v1/operations" || req.method !== "POST")
       return send(404, {});
     if (!timingSafeEqual(hash(req.headers.authorization ?? ""), expected))

@@ -59,7 +59,7 @@ In **Atlas → Security → Database & Network Access → Database Users**, rota
 
 For a fresh checkout, install dependencies with `npm ci` in the project folder and `npm ci` inside `mongo-service`. On other platforms use Node 22.13 or newer, set `MONGODB_URI` securely in the environment and run `npm run dev:mongo` in the project folder.
 
-The published site uses D1 until you choose hosting. For cutover, the Node service in `mongo-service` needs an HTTPS endpoint, `MONGODB_URI`, and a strong shared `MONGO_GATEWAY_TOKEN`. Before switching, pause writes and reconcile all D1 tournament records with Atlas. Set `STORAGE_MODE=mongodb`, `MONGO_GATEWAY_URL`, and the matching private token on the site when the data is ready.
+The public site uses the MongoDB gateway on Render when STORAGE_MODE is mongodb. The site needs MONGO_GATEWAY_URL and the same private MONGO_GATEWAY_TOKEN as Render. The Gmail sender settings belong on the site.
 
 ### Compass shows TLS alert 80
 
@@ -80,13 +80,13 @@ The hosted scheduler can request `/api/chess/state` without a signed-in user. Th
 
 Registration opens on 1 December at 9 am IST. The first Swiss draw is at 7 pm that day. A new entry joins the next unpublished qualifying round with zero points for missed rounds. Entries from the fifth draw onward enter the consolation pool. New entries close on 10 January at 8 pm IST.
 
-The server publishes each round once, saves pairings in D1, queues emails for both players, and queues reminders one hour before play. A Worker cron is configured every minute. The public state response at `/api/chess/state` includes `lastScheduledRun` when the native cron has executed. A separate scheduler can POST to `/api/chess/jobs` with a bearer token matching the optional `JOB_TOKEN` secret. The organizer can also process due work from the desk. When deploying to a host that does not register Worker crons, configure an unattended scheduler for pairings and reminders.
+The server publishes each round once, saves pairings in the configured tournament database, queues emails for both players, and queues reminders one hour before play. A Worker cron is configured every minute. The public state response at `/api/chess/state` includes `lastScheduledRun` when the native cron has executed. A separate scheduler can POST to `/api/chess/jobs` with a bearer token matching the optional `JOB_TOKEN` secret. The organizer can also process due work from the desk. When deploying to a host that does not register Worker crons, configure an unattended scheduler for pairings and reminders.
 
 Every board verifies its participants, turn and version on the server. Both sides check in within ten minutes of the appointment, and the clock continues through disconnects. The tournament rules on the site cover score ties, the holiday break, walkovers, playoff replays and reports. The organizer can review a reported game and record a ruling before the next draw.
 
 ## Local development with D1
 
-Use Node 22.13 or later. The integration tests use Node’s SQLite module. From this directory run:
+Use Node 22.13 or later. From this directory run:
 
 ```sh
 npm ci --include=optional
@@ -100,10 +100,7 @@ npm start
 Apply the migrations in order to a new local database. The development server uses that separate local database. Put local provider settings in the ignored `.dev.vars` file if you want real email delivery on your machine.
 
 ```sh
-npm test
 npx tsc --noEmit
 ```
-
-The tests exercise one-time codes with a simulated email provider, session eligibility, the allowlist, scheduling and reminders, Swiss pairings, consolation entry, reconnecting to a game, playoff progression and adjudication. No test credential grants access to the hosted site.
 
 The tournament banner is a generated studio image of an ivory Staunton knight on a graphite board with lavender rim light. Chess piece credits and the redistribution license are bundled in `public/pieces`.
