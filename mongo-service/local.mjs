@@ -2,12 +2,18 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { parseEnv } from "node:util";
 import { MongoClient } from "mongodb";
 import { initialize } from "./storage.mjs";
 import { createGateway } from "./server.mjs";
 
 const dbName = process.env.MONGODB_DB || "chess_star";
-const client = new MongoClient(process.env.MONGODB_URI, {
+const uri = process.env.MONGODB_URI || parseEnv(
+  await readFile(new URL("./.env", import.meta.url), "utf8")
+).MONGODB_URI;
+if (!uri) throw new Error("Set MONGODB_URI in mongo-service/.env.");
+const client = new MongoClient(uri, {
   serverSelectionTimeoutMS: 10000,
 });
 try {

@@ -9,7 +9,7 @@ if ($ConnectGmail) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 $hadUri = [bool]$env:MONGODB_URI
-if (!$hadUri) {
+if (!$hadUri -and !(Test-Path -LiteralPath (Join-Path $PSScriptRoot '.env') -PathType Leaf)) {
     $secureUri = Read-Host 'Paste your Atlas connection string (hidden)' -AsSecureString
     $env:MONGODB_URI = [System.Net.NetworkCredential]::new('', $secureUri).Password
 }

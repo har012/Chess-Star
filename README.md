@@ -37,15 +37,15 @@ From the outer **Chess Star** folder in the VS Code PowerShell terminal, run the
 .\chess-star\mongo-service\local.ps1 -ConnectGmail
 ```
 
-Open the fresh link printed in that terminal in a browser on the same PC. After Google confirms authorization, the same command continues to the Atlas connection prompt and starts the site. For later launches from the outer folder, run `.\chess-star\mongo-service\local.ps1`. Ctrl+C in that terminal stops the local site.
+Open the fresh link printed in that terminal in a browser on the same PC. After Google confirms authorization, the same command continues to the Atlas connection prompt and starts the site. Gmail authorization is saved on this PC and reused on normal launches.
 
-Open PowerShell in the project folder containing this README. The dependencies are installed on this computer. Run:
+For normal launches, open the project folder containing this README in your terminal (use `cd .\chess-star` from the outer folder) and run
 
 ```powershell
-.\mongo-service\local.ps1
+npm run dev
 ```
 
-Paste your current Atlas driver connection string into the hidden prompt. The launcher connects to **Cluster0 → chess_star**, creates the tournament collections and indexes, starts a private loopback database service, and prints the local site URL. The default address is **http://127.0.0.1:5173/**. Keep the terminal open while playing. Use Ctrl+C to stop it. In **Atlas → Data Explorer → Cluster0 → chess_star**, you can browse the collections yourself. Opening the local overview updates the scheduler record in `rate_limits`. Student sign-in uses email verification.
+The launcher loads `MONGODB_URI` from the environment or from `mongo-service/.env`. This local file is ignored by Git. If neither is available, the Windows launcher prompts for the URI. The launcher connects to **Cluster0 → chess_star**, creates the tournament collections and indexes, starts a private loopback database service, and prints the local site URL. The default address is **http://127.0.0.1:5173/**. Keep the terminal open while playing. Use Ctrl+C to stop it. In **Atlas → Data Explorer → Cluster0 → chess_star**, you can browse the collections yourself. Opening the local overview updates the scheduler record in `rate_limits`. Student sign-in uses email verification.
 
 The local launcher registers `gensec.sports.sre@iitr.ac.in` in Atlas as the default organizer. To sign in without email, open your private shortcut in a browser and click **Sign in to Chess Star**. In PowerShell, run
 
@@ -55,7 +55,7 @@ Start-Process "$env:USERPROFILE\.chess-star\organizer.html"
 
 The shortcut refreshes after each use. For future visits, open the local site in the same browser, or reopen the shortcut after signing out. Select **Account → Organizer desk** to manage the tournament.
 
-In **Atlas → Security → Database & Network Access → Database Users**, rotate the password for any exposed user and scope the application user's `readWrite` role to `chess_star`. In **Network Access → IP Access List**, allow the public IP of this computer. In **Clusters → Connect → Drivers**, copy the current template and substitute the new password, percent-encoding URI-reserved characters. The launcher keeps the URI in process memory. [Atlas connection guide](https://www.mongodb.com/docs/atlas/connect-to-database-deployment/)
+In **Atlas → Security → Database & Network Access → Database Users**, rotate the password for any exposed user and scope the application user's `readWrite` role to `chess_star`. In **Network Access → IP Access List**, allow the public IP of this computer. In **Clusters → Connect → Drivers**, copy the current template and substitute the new password, percent-encoding URI-reserved characters. When you rotate the database password, update the URI in your local `mongo-service/.env`. [Atlas connection guide](https://www.mongodb.com/docs/atlas/connect-to-database-deployment/)
 
 For a fresh checkout, install dependencies with `npm ci` in the project folder and `npm ci` inside `mongo-service`. On other platforms use Node 22.13 or newer, set `MONGODB_URI` securely in the environment and run `npm run dev:mongo` in the project folder.
 
