@@ -67,35 +67,52 @@ export function Gate({
     </div>
   );
 }
-function StageList({ full, now }: { full?: boolean; now: number }) {
+function RoundSchedule({ full, data }: { full?: boolean; data: TournamentState | null }) {
+  const now = data?.now ?? OPENS - 1;
   const list = full ? ROUNDS : ROUNDS.filter((r) => r.end > now).slice(0, 3);
   return (
-    <div className="stagelist">
-      {(list.length ? list : ROUNDS.slice(-3)).map((r) => (
-        <div className="stagerow" key={r.id}>
-          <Dates when={r.start} />
-          <div className="stageinfo">
-            <strong>{r.title}</strong>
-            <span>
-              {r.id <= 5 ? "Qualifying stage" : "Knockout stage"} ·{" "}
-              {formatIST(r.start, false)} – {formatIST(r.end - 1, false)}
-            </span>
-          </div>
-          <span
-            className={
-              "stagestatus " + (now >= r.start && now < r.end ? "current" : "")
-            }
-          >
-            {now < r.start
-              ? "Upcoming"
-              : now < r.end
-                ? "In progress"
-                : "Closed"}
-          </span>
-        </div>
-      ))}
-    </div>
+    <table className="roundschedule" aria-label="Round draws and default match times in India Standard Time">
+      <thead>
+        <tr>
+          <th scope="col">Round</th>
+          <th scope="col">Draw opens (IST)</th>
+          <th scope="col">Default match (IST)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {(list.length ? list : ROUNDS.slice(-3)).map((r) => (
+          <tr key={r.id}>
+            <th scope="row">
+              {r.title}
+              {data && r.start <= now && now < r.end && (
+                <small>{data.published.includes(r.id) ? "Draw published" : "Awaiting draw"}</small>
+              )}
+              {full && <small>Through {formatIST(r.end - 1, false)}</small>}
+            </th>
+            <td><time dateTime={new Date(r.start).toISOString()}>{formatIST(r.start)}</time></td>
+            <td><time dateTime={new Date(r.slot).toISOString()}>{formatIST(r.slot)}</time></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
+}
+
+function pairingNotice(data: TournamentState) {
+  const next = data.mine.find((m) => !m.result);
+  if (next) return `Your ${ROUND_LABEL(next.round)} board is ready. Your match time is ${formatIST(next.scheduled)} IST.`;
+  if (data.me?.pool === "consolation")
+    return "Your board appears when another consolation player is available.";
+  const joined = data.me?.joined;
+  const round = ROUNDS.find((r) =>
+    r.id <= 5 && joined !== undefined && joined < r.start &&
+    data.now < r.end && !data.published.includes(r.id)
+  );
+  if (!round) return "See My matches for your boards and the full schedule for playoff dates.";
+  const draw = data.now < round.start
+    ? `The draw opens ${formatIST(round.start)} IST.`
+    : "Pairings are awaiting publication.";
+  return `${draw} The default match time for ${round.title} is ${formatIST(round.slot)} IST. Watch your email for your pairing.`;
 }
 export function PageHead({
   kicker,
@@ -130,8 +147,7 @@ export function Overview({
   login: () => void;
 }) {
   const now = data?.now ?? OPENS - 1,
-    joined = !!data?.me,
-    next = data?.mine.find((m) => !m.result);
+    joined = !!data?.me;
   const status =
     now < OPENS
       ? "Registration opens 1 Dec"
@@ -207,7 +223,7 @@ export function Overview({
               Full schedule
             </button>
           </div>
-          <StageList now={now} />
+          <RoundSchedule data={data} />
         </section>
         <section className="panel entrypanel">
           <div className="panelhead">
@@ -225,10 +241,8 @@ export function Overview({
               {joined ? "Registered" : status}
             </span>
             <p>
-              {joined
-                ? next
-                  ? "Your next opponent and board are ready."
-                  : "Your next pairing will appear under My matches."
+              {data?.me
+                ? pairingNotice(data)
                 : "Verify your college email and join the draw. You’ll get your pairing and match link by email."}
             </p>
             <button
@@ -321,7 +335,12 @@ export function Schedule({ data }: { data: TournamentState | null }) {
       </div>
       {stage === "rounds" ? (
         <section className="panel">
-          <StageList full now={data?.now ?? OPENS - 1} />
+          <div className="panelnote">
+            <Mail size={17} />
+            When the draw is published, check My matches and your email for your board.
+            Both players can agree to a different time within the round.
+          </div>
+          <RoundSchedule full data={data} />
           <div className="panelnote">
             <CalendarCheck2 size={17} />
             Holiday break · 24 December – 1 January. No scheduled games.
@@ -391,9 +410,7 @@ export function Matches({
             </h2>
             <p>
               {data.me
-                ? data.me.pool === "consolation"
-                  ? "Your board appears when another consolation player is available."
-                  : "Your board appears when the next qualifying draw is published."
+                ? pairingNotice(data)
                 : "Enter the draw to receive a match and a private board."}
             </p>
             {!data.me && (

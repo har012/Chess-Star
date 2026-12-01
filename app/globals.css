@@ -635,6 +635,28 @@ footer a {
 .tablewrap {
   overflow: auto;
 }
+.roundschedule {
+  table-layout: fixed;
+}
+.roundschedule th,
+.roundschedule td {
+  white-space: normal;
+  padding: 12px clamp(8px, 1.7vw, 22px);
+  vertical-align: top;
+}
+.roundschedule tbody th {
+  background: transparent;
+  color: var(--text);
+  font-size: inherit;
+}
+.roundschedule small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.roundschedule time {
+  font-variant-numeric: tabular-nums;
+}
 table {
   width: 100%;
   border-collapse: collapse;
